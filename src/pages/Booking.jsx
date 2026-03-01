@@ -1,14 +1,40 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { services, employees, generateWeekDays, getAvailableTimeSlots } from '../data/mock';
 import Button from '../components/ui/Button';
 import Card from '../components/ui/Card';
 import SectionTitle from '../components/ui/SectionTitle';
 import Chip from '../components/ui/Chip';
-import { Clock, Calendar, User, CheckCircle2, ChevronLeft, ChevronRight, Edit2 } from 'lucide-react';
+import { Clock, Calendar, User, CheckCircle2, ChevronLeft, ChevronRight, Edit2, AlertCircle } from 'lucide-react';
+import { getReservationMetadata, getAvailability, createBooking } from '../api/bookingApi';
+
+const generateWeekDays = () => {
+    const days = [];
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    for (let i = 0; i < 7; i++) {
+        const d = new Date(today);
+        d.setDate(today.getDate() + i);
+        days.push(d);
+    }
+    return days;
+};
+
+const formatDate = (date) => {
+    if (!date) return '';
+    const d = new Date(date);
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+};
 
 const Booking = () => {
     const navigate = useNavigate();
+
+    // Metadata State
+    const [metadata, setMetadata] = useState(null);
+    const [loadingMetadata, setLoadingMetadata] = useState(true);
 
     // Wizards State
     const [step, setStep] = useState(1);
@@ -22,10 +48,28 @@ const Booking = () => {
     // Employee & Time
     const [selectedEmployee, setSelectedEmployee] = useState('any');
     const [availableTimes, setAvailableTimes] = useState([]);
+    const [loadingTimes, setLoadingTimes] = useState(false);
     const [selectedTime, setSelectedTime] = useState(null);
 
     // Final Confirmation
     const [isConfirmed, setIsConfirmed] = useState(false);
+    const [isBooking, setIsBooking] = useState(false);
+    const [bookingError, setBookingError] = useState(null);
+
+    // Fetch Metadata
+    useEffect(() => {
+        const fetchMeta = async () => {
+            try {
+                const data = await getReservationMetadata();
+                setMetadata(data);
+            } catch (error) {
+                console.error('Failed to load metadata', error);
+            } finally {
+                setLoadingMetadata(false);
+            }
+        };
+        fetchMeta();
+    }, []);
 
     // Generate days based on offset
     useEffect(() => {
@@ -35,26 +79,41 @@ const Booking = () => {
         }
         setWeekDays(days);
 
-        // Select first day by default if no date is selected
         if (!selectedDate || weekOffset !== 0) {
-            // Find first available day (not sunday)
-            const firstAvailable = days.find(d => d.getDay() !== 0);
-            if (firstAvailable) setSelectedDate(firstAvailable);
+            // Find first available day that isn't inherently closed if we had that logic, maybe just pick first day
+            setSelectedDate(days[0]);
         }
     }, [weekOffset]);
 
-    // Update available times when Date or Employee changes
+    // Update available times when Date, Employee or Service changes
     useEffect(() => {
-        if (selectedDate) {
-            const times = getAvailableTimeSlots(selectedDate.toISOString(), selectedEmployee);
-            setAvailableTimes(times);
-            setSelectedTime(null); // Reset time selection on date/employee change
-        }
-    }, [selectedDate, selectedEmployee]);
+        const fetchAvailability = async () => {
+            if (selectedDate && selectedService && step === 2) {
+                setLoadingTimes(true);
+                try {
+                    const dateStr = formatDate(selectedDate);
+                    const data = await getAvailability(dateStr, selectedService.id, selectedEmployee, 1);
+                    if (data && data.options) {
+                        setAvailableTimes(data.options.map(opt => opt.start));
+                    } else {
+                        setAvailableTimes([]);
+                    }
+                } catch (err) {
+                    console.error('Error fetching availability:', err);
+                    setAvailableTimes([]);
+                } finally {
+                    setLoadingTimes(false);
+                    setSelectedTime(null);
+                }
+            }
+        };
+        fetchAvailability();
+    }, [selectedDate, selectedEmployee, selectedService, step]);
 
     const handleServiceSelect = (service) => {
         setSelectedService(service);
         setStep(2);
+        setSelectedEmployee('any');
     };
 
     const formatShortDate = (date) => {
@@ -64,20 +123,61 @@ const Booking = () => {
         return { dayName, dayNum };
     };
 
-    const handleConfirm = () => {
-        // Mock save to localStorage
-        const booking = {
-            service: selectedService,
-            date: selectedDate,
-            employee: selectedEmployee === 'any' ? 'Cualquiera' : employees.find(e => e.id === selectedEmployee)?.nombre,
-            time: selectedTime,
-            id: Math.random().toString(36).substr(2, 9)
-        };
+    const handleConfirm = async () => {
+        if (!selectedDate || !selectedTime || !selectedService) return;
+        setIsBooking(true);
+        setBookingError(null);
+        try {
+            const dateStr = formatDate(selectedDate);
+            const customerInfo = {
+                name: "Cliente Online",
+                phone: "123456789",
+            };
 
-        const existing = JSON.parse(localStorage.getItem('barber_bookings') || '[]');
-        localStorage.setItem('barber_bookings', JSON.stringify([...existing, booking]));
+            await createBooking(
+                dateStr,
+                selectedTime,
+                selectedService.id,
+                selectedEmployee,
+                1,
+                customerInfo
+            );
 
-        setIsConfirmed(true);
+            setIsConfirmed(true);
+        } catch (err) {
+            console.error(err);
+            setBookingError("Hubo un error al confirmar la cita. Inténtalo de nuevo.");
+        } finally {
+            setIsBooking(false);
+        }
+    };
+
+    if (loadingMetadata) {
+        return (
+            <div className="flex justify-center items-center min-h-[50vh]">
+                <div className="w-12 h-12 border-4 border-barber-red border-t-transparent rounded-full animate-spin"></div>
+            </div>
+        );
+    }
+
+    const { reservationTypes = [], resources = [], schedule = {}, latestBookingDays = 30 } = metadata || {};
+    // Sort reservationTypes by price or just mock popular ones based on index
+    const services = reservationTypes.map((rt, idx) => ({
+        ...rt,
+        popular: idx < 2 // Just make first two popular for UI
+    }));
+
+    // Filter staff based on selected service
+    const staffResources = resources.filter(r => {
+        if (r.type !== 'staff') return false;
+        if (selectedService && r.servicesAllowed && !r.servicesAllowed.includes(selectedService.id)) return false;
+        return true;
+    });
+
+    const getDailyNote = (date) => {
+        if (!date) return null;
+        const dateStr = formatDate(date);
+        return schedule[dateStr]?.notes;
     };
 
     const renderServiceSelection = () => (
@@ -93,23 +193,23 @@ const Booking = () => {
                         <Card
                             key={service.id}
                             hoverEffect
-                            className="cursor-pointer group relative overflow-hidden"
+                            className="cursor-pointer group relative overflow-hidden flex flex-col justify-between p-4 bg-barber-gray"
                             onClick={() => handleServiceSelect(service)}
                         >
                             <div className="absolute top-0 right-0 w-16 h-16 bg-barber-red/10 rounded-bl-full -z-10 transition-transform group-hover:scale-150" />
                             <div className="flex justify-between items-start">
                                 <div>
                                     <h4 className="font-sans font-semibold text-lg text-white mb-1 group-hover:text-barber-red transition-colors">
-                                        {service.nombre}
+                                        {service.name}
                                     </h4>
                                     <div className="flex items-center text-gray-400 text-sm gap-1">
                                         <Clock className="w-3.5 h-3.5" />
-                                        <span>{service.duracionMin} min</span>
+                                        <span>{service.duration} min</span>
                                     </div>
                                 </div>
                                 <div className="text-right">
                                     <span className="font-display font-bold text-xl text-white block">
-                                        {service.precio.toFixed(2)}€
+                                        {service.price?.toFixed(2)}€
                                     </span>
                                 </div>
                             </div>
@@ -130,14 +230,14 @@ const Booking = () => {
                             className="flex justify-between items-center bg-barber-gray p-4 rounded-lg border border-transparent hover:border-barber-lightGray cursor-pointer transition-all hover:bg-barber-lightGray"
                         >
                             <div>
-                                <h4 className="font-sans font-medium text-white">{service.nombre}</h4>
+                                <h4 className="font-sans font-medium text-white">{service.name}</h4>
                                 <div className="flex items-center text-gray-400 text-sm gap-1 mt-1">
                                     <Clock className="w-3.5 h-3.5" />
-                                    <span>{service.duracionMin} min</span>
+                                    <span>{service.duration} min</span>
                                 </div>
                             </div>
                             <span className="font-display font-semibold text-lg text-white">
-                                {service.precio.toFixed(2)}€
+                                {service.price?.toFixed(2)}€
                             </span>
                         </div>
                     ))}
@@ -149,16 +249,16 @@ const Booking = () => {
     const renderDateTimeSelection = () => {
         const morningTimes = availableTimes.filter(t => parseInt(t.split(':')[0]) < 14);
         const afternoonTimes = availableTimes.filter(t => parseInt(t.split(':')[0]) >= 14);
+        const dailyNote = getDailyNote(selectedDate);
 
         return (
             <div className="animate-in fade-in slide-in-from-right-8 duration-500">
 
-                {/* Selected Service Summary Header */}
                 <div className="bg-barber-red/10 border border-barber-red/20 rounded-xl p-4 mb-8 flex justify-between items-center">
                     <div>
                         <p className="text-xs text-barber-red font-bold uppercase tracking-wider mb-1">Servicio Seleccionado</p>
-                        <h3 className="text-white font-medium text-lg">{selectedService.nombre}</h3>
-                        <p className="text-gray-400 text-sm">{selectedService.duracionMin} min • {selectedService.precio.toFixed(2)}€</p>
+                        <h3 className="text-white font-medium text-lg">{selectedService.name}</h3>
+                        <p className="text-gray-400 text-sm">{selectedService.duration} min • {selectedService.price?.toFixed(2)}€</p>
                     </div>
                     <button
                         onClick={() => { setStep(1); setSelectedService(null); }}
@@ -171,7 +271,6 @@ const Booking = () => {
 
                 <SectionTitle title="Fecha y Hora" subtitle="Elige tu momento" />
 
-                {/* Custom Weekly Calendar */}
                 <div className="mb-8 bg-barber-gray p-4 rounded-xl border border-barber-lightGray">
                     <div className="flex justify-between items-center mb-4">
                         <h4 className="font-medium text-lg text-white flex items-center gap-2">
@@ -188,7 +287,8 @@ const Booking = () => {
                             </button>
                             <button
                                 onClick={() => setWeekOffset(weekOffset + 1)}
-                                className="p-1 rounded-md text-gray-400 hover:text-white transition-colors"
+                                disabled={(weekOffset + 1) * 7 > latestBookingDays}
+                                className="p-1 rounded-md text-gray-400 hover:text-white disabled:opacity-30 transition-colors"
                             >
                                 <ChevronRight className="w-6 h-6" />
                             </button>
@@ -199,24 +299,28 @@ const Booking = () => {
                         {weekDays.map(date => {
                             const { dayName, dayNum } = formatShortDate(date);
                             const isSelected = selectedDate && date.toDateString() === selectedDate.toDateString();
-                            const isClosed = date.getDay() === 0;
+
+                            const today = new Date();
+                            today.setHours(0, 0, 0, 0);
+                            const diffDays = Math.round((date.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+                            const isPastLimit = diffDays >= latestBookingDays;
 
                             return (
                                 <button
                                     key={date.toISOString()}
-                                    disabled={isClosed}
                                     onClick={() => setSelectedDate(date)}
+                                    disabled={isPastLimit}
                                     className={`
-                    flex-shrink-0 flex flex-col items-center justify-center w-14 h-16 rounded-lg border transition-all
-                    ${isClosed ? 'opacity-40 cursor-not-allowed border-transparent bg-transparent' : ''}
-                    ${isSelected && !isClosed ? 'bg-barber-red border-barber-red shadow-lg scale-105' : ''}
-                    ${!isSelected && !isClosed ? 'bg-barber-black border-barber-lightGray hover:border-gray-500 hover:bg-barber-lightGray' : ''}
-                  `}
+                                        flex-shrink-0 flex flex-col items-center justify-center w-14 h-16 rounded-lg border transition-all
+                                        ${isPastLimit ? 'opacity-30 cursor-not-allowed border-transparent bg-transparent' :
+                                            isSelected ? 'bg-barber-red border-barber-red shadow-lg scale-105' :
+                                                'bg-barber-black border-barber-lightGray hover:border-gray-500 hover:bg-barber-lightGray'}
+                                    `}
                                 >
-                                    <span className={`text-xs uppercase font-medium ${isSelected ? 'text-white/90' : 'text-gray-400'}`}>
+                                    <span className={`text-xs uppercase font-medium ${isSelected && !isPastLimit ? 'text-white/90' : 'text-gray-400'}`}>
                                         {dayName}
                                     </span>
-                                    <span className={`text-lg font-bold ${isSelected ? 'text-white' : 'text-gray-200'}`}>
+                                    <span className={`text-lg font-bold ${isSelected && !isPastLimit ? 'text-white' : 'text-gray-200'}`}>
                                         {dayNum}
                                     </span>
                                 </button>
@@ -225,7 +329,6 @@ const Booking = () => {
                     </div>
                 </div>
 
-                {/* Employee Selection */}
                 <div className="mb-8">
                     <h4 className="font-medium text-lg text-white mb-4 flex items-center gap-2">
                         <User className="w-5 h-5 text-barber-red" />
@@ -237,30 +340,41 @@ const Booking = () => {
                             selected={selectedEmployee === 'any'}
                             onClick={() => setSelectedEmployee('any')}
                         />
-                        {employees.map(emp => (
+                        {staffResources.map(emp => (
                             <button
                                 key={emp.id}
                                 onClick={() => setSelectedEmployee(emp.id)}
                                 className={`
-                  flex items-center gap-2 px-3 py-1.5 rounded-full border transition-all duration-200
-                  ${selectedEmployee === emp.id ? 'bg-barber-red border-barber-red text-white' : 'bg-transparent border-barber-lightGray text-gray-300 hover:border-white'}
-                `}
+                                  flex items-center gap-2 px-3 py-1.5 rounded-full border transition-all duration-200
+                                  ${selectedEmployee === emp.id ? 'bg-barber-red border-barber-red text-white' : 'bg-transparent border-barber-lightGray text-gray-300 hover:border-white'}
+                                `}
                             >
-                                <img src={emp.avatarUrl} alt={emp.nombre} className="w-6 h-6 rounded-full" />
-                                <span className="text-sm font-medium">{emp.nombre}</span>
+                                {emp.media && <img src={emp.media} alt={emp.name} className="w-6 h-6 rounded-full object-cover" />}
+                                <span className="text-sm font-medium">{emp.name}</span>
                             </button>
                         ))}
                     </div>
                 </div>
 
-                {/* Time Selection */}
                 <div className="mb-8">
-                    <h4 className="font-medium text-lg text-white mb-4 flex items-center gap-2">
+                    <h4 className="font-medium text-lg text-white flex items-center gap-2 mb-2">
                         <Clock className="w-5 h-5 text-barber-red" />
                         Horas Disponibles
                     </h4>
 
-                    {availableTimes.length === 0 ? (
+                    {dailyNote && (
+                        <div className="mb-4 bg-yellow-500/10 border-l-4 border-yellow-500 p-3 rounded-r-lg flex items-start gap-3">
+                            <AlertCircle className="w-5 h-5 text-yellow-500 shrink-0 mt-0.5" />
+                            <p className="text-yellow-200 text-sm leading-relaxed">{dailyNote}</p>
+                        </div>
+                    )}
+
+                    {loadingTimes ? (
+                        <div className="flex gap-2">
+                            <div className="w-8 h-8 border-2 border-barber-red border-t-transparent rounded-full animate-spin"></div>
+                            <span className="text-gray-400">Cargando...</span>
+                        </div>
+                    ) : availableTimes.length === 0 ? (
                         <p className="text-gray-400 italic bg-barber-gray p-4 rounded-lg">No hay horas disponibles para esta fecha/barbero.</p>
                     ) : (
                         <div className="space-y-6">
@@ -298,20 +412,25 @@ const Booking = () => {
                     )}
                 </div>
 
-                {/* Footer Action */}
+                {bookingError && (
+                    <div className="mb-4 bg-red-500/10 border border-red-500/50 text-red-400 p-3 rounded-lg text-sm">
+                        {bookingError}
+                    </div>
+                )}
+
                 <div className="sticky bottom-4 mt-12 bg-barber-gray p-4 rounded-xl border border-barber-lightGray shadow-2xl flex flex-col sm:flex-row justify-between items-center gap-4">
                     <div className="text-center sm:text-left w-full sm:w-auto">
                         <p className="text-sm text-gray-400">Total a pagar en local</p>
-                        <p className="text-2xl font-display font-bold text-white">{selectedService.precio.toFixed(2)}€</p>
+                        <p className="text-2xl font-display font-bold text-white">{selectedService.price?.toFixed(2)}€</p>
                     </div>
                     <Button
                         size="lg"
                         fullWidth={false}
                         className="w-full sm:w-auto"
-                        disabled={!selectedDate || !selectedTime}
+                        disabled={!selectedDate || !selectedTime || isBooking}
                         onClick={handleConfirm}
                     >
-                        Confirmar Cita
+                        {isBooking ? 'Procesando...' : 'Confirmar Cita'}
                     </Button>
                 </div>
 
@@ -334,7 +453,7 @@ const Booking = () => {
                 <ul className="space-y-3 text-sm text-gray-300">
                     <li className="flex justify-between">
                         <span className="text-gray-500">Servicio:</span>
-                        <span className="font-medium text-white text-right">{selectedService?.nombre}</span>
+                        <span className="font-medium text-white text-right">{selectedService?.name}</span>
                     </li>
                     <li className="flex justify-between">
                         <span className="text-gray-500">Fecha:</span>
@@ -344,15 +463,9 @@ const Booking = () => {
                         <span className="text-gray-500">Hora:</span>
                         <span className="font-medium text-white">{selectedTime}</span>
                     </li>
-                    <li className="flex justify-between">
-                        <span className="text-gray-500">Barbero:</span>
-                        <span className="font-medium text-white">
-                            {selectedEmployee === 'any' ? 'Cualquiera' : employees.find(e => e.id === selectedEmployee)?.nombre}
-                        </span>
-                    </li>
                     <li className="flex justify-between border-t border-barber-lightGray pt-3 mt-3">
                         <span className="text-gray-500">Total:</span>
-                        <span className="font-bold text-barber-red text-lg">{selectedService?.precio.toFixed(2)}€</span>
+                        <span className="font-bold text-barber-red text-lg">{selectedService?.price?.toFixed(2)}€</span>
                     </li>
                 </ul>
             </div>

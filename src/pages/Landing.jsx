@@ -1,15 +1,29 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Button from '../components/ui/Button';
 import SectionTitle from '../components/ui/SectionTitle';
 import Card from '../components/ui/Card';
-import { services } from '../data/mock';
 import { Clock, CheckCircle2 } from 'lucide-react';
 import heroImage from '../assets/hero.jpg';
+import { getReservationMetadata } from '../api/bookingApi';
 
 const Landing = () => {
     const navigate = useNavigate();
-    const popularServices = services.filter(s => s.popular).slice(0, 3);
+    const [popularServices, setPopularServices] = useState([]);
+
+    useEffect(() => {
+        const fetchServices = async () => {
+            try {
+                const data = await getReservationMetadata();
+                if (data && data.reservationTypes) {
+                    setPopularServices(data.reservationTypes.slice(0, 3));
+                }
+            } catch (err) {
+                console.error("Error fetching services", err);
+            }
+        };
+        fetchServices();
+    }, []);
 
     // High quality Unsplash barber images
     const galleryImages = [
@@ -35,7 +49,6 @@ const Landing = () => {
                         alt="Barber Shop Interior"
                         className="w-full h-full object-cover object-center"
                     />
-
                 </div>
 
                 <div className="relative z-10 text-center px-4 max-w-4xl mx-auto mt-52">
@@ -63,16 +76,16 @@ const Landing = () => {
                             <Card key={service.id} hoverEffect className="flex flex-col h-full bg-barber-gray/50">
                                 <div className="flex-grow">
                                     <h3 className="text-2xl font-display font-bold text-white mb-3 uppercase tracking-wide">
-                                        {service.nombre}
+                                        {service.name}
                                     </h3>
                                     <div className="flex items-center text-gray-400 gap-2 mb-6">
                                         <Clock className="w-4 h-4 text-barber-red" />
-                                        <span>{service.duracionMin} minutos</span>
+                                        <span>{service.duration} minutos</span>
                                     </div>
                                 </div>
                                 <div className="flex items-center justify-between border-t border-barber-lightGray pt-6">
                                     <span className="text-3xl font-display font-bold text-white">
-                                        {service.precio.toFixed(2)}€
+                                        {service.price?.toFixed(2)}€
                                     </span>
                                     <Button variant="outline" size="sm" onClick={() => navigate('/reservar')}>
                                         Agendar
@@ -155,7 +168,7 @@ const Landing = () => {
                             >
                                 <img
                                     src={src}
-                                    alt={`Gallery Image ${idx + 1}`}
+                                    alt={`Gallery \${idx + 1}`}
                                     className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-700 opacity-80 group-hover:opacity-100"
                                 />
                             </div>
